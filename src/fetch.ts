@@ -1,5 +1,7 @@
+import { lookup as dnsLookup } from "node:dns";
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
+import { Agent, fetch, type Response } from "undici";
 
 /** Crawler identity. Hosts can brand it: LEADCUT_BOT_NAME (robots.txt token) + LEADCUT_BOT_URL (info page). */
 export const ROBOTS_TOKEN = process.env.LEADCUT_BOT_NAME || "LeadcutBot";
@@ -47,7 +49,7 @@ function privateIp(ip: string): boolean {
 
 /**
  * SSRF guard: public http(s) only, every resolved address must be public.
- * ponytail: lookup-then-fetch leaves a DNS-rebinding window; pin the resolved IP via an undici dispatcher if that matters.
+ * This gives a clear early error; publicLookup below checks the address the socket really connects to.
  */
 export async function assertPublicUrl(raw: string) {
   const u = new URL(raw);
@@ -57,6 +59,17 @@ export async function assertPublicUrl(raw: string) {
   const addrs = isIP(host) ? [{ address: host }] : await lookup(host, { all: true });
   if (!addrs.length || addrs.some((a) => privateIp(a.address))) throw new Error(`Refusing private/internal host ${host}`);
 }
+
+/** DNS lookup used by the socket itself, so a name can't resolve to a public address first and an internal one later. */
+export const publicLookup: LookupFunction = (hostname, options, cb) => {
+  dnsLookup(hostname, { ...options, all: true }, (err, addrs) => {
+    if (err) return cb(err, "", 0);
+    if (!addrs.length || addrs.some((a) => privateIp(a.address))) return cb(new Error(`Refusing private/internal host ${hostname}`), "", 0);
+    if (options.all) return cb(null, addrs);
+    cb(null, addrs[0].address, addrs[0].family);
+  });
+};
+const agent = new Agent({ connect: { lookup: publicLookup } });
 
 export type Fetched = {
   url: string;
@@ -69,7 +82,7 @@ export type Fetched = {
   ms: number;
 };
 
-const MAX_BODY = 5_000_000;
+const MAX_BODY = 2_000_000;
 
 /** Read at most MAX_BODY bytes, then cancel the stream (don't buffer a huge response first). */
 async function readCapped(res: Response): Promise<string> {
@@ -88,16 +101,18 @@ async function readCapped(res: Response): Promise<string> {
 }
 
 /**
- * Follows redirects manually (max 5) so each hop passes the SSRF guard. Body capped at 5 MB.
+ * Follows redirects manually (max 5) so each hop passes the SSRF guard. Body capped at 2 MB.
  * timeoutMs bounds the whole call (all hops + body), not each hop.
  */
-export async function safeFetch(url: string, opts: { timeoutMs?: number; accept?: string } = {}): Promise<Fetched> {
+export async function safeFetch(url: string, opts: { timeoutMs?: number; accept?: string; onHop?: (url: string) => Promise<void> } = {}): Promise<Fetched> {
   const started = Date.now();
   const signal = AbortSignal.timeout(opts.timeoutMs ?? 15_000);
   let current = url;
   for (let hop = 0; hop <= 5; hop++) {
     await assertPublicUrl(current);
+    await opts.onHop?.(current); // throws to stop, e.g. robots.txt on a redirect target
     const res = await fetch(current, {
+      dispatcher: agent,
       redirect: "manual",
       headers: { "User-Agent": CRAWLER_UA, Accept: opts.accept || "text/html,application/xhtml+xml,*/*;q=0.5" },
       signal,

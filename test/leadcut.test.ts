@@ -5,14 +5,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { cell, toCsv, writeCsv } from "../src/csv.ts";
+import { publicLookup, safeFetch } from "../src/fetch.ts";
 import { checkBox, findBusinesses } from "../src/places.ts";
-import { contactLinks, extractEmails, rankEmails, researchSite, siteFacts } from "../src/research.ts";
+import { contactLinks, extractEmails, rankEmails, researchSite, siteFacts, splitPage, visibleText } from "../src/research.ts";
 
 test("extracts plain, encoded and Cloudflare-hidden emails, skips junk", () => {
   const key = 0x2a;
   const cf = [key, ...Buffer.from("cf@acme.com").map((b) => b ^ key)].map((b) => b.toString(16).padStart(2, "0")).join("");
   const html = `<a href="mailto:%20Info@Acme.com">x</a> sales&#64;acme.com \\u003ehi@acme.com <a data-cfemail="${cf}"></a> <style>/* font@designer.com */</style><!-- theme@author.com --> logo@2x.png din@epost.se you@example.com abc@sentry.io`;
-  assert.deepEqual(extractEmails(html).sort(), ["cf@acme.com", "hi@acme.com", "info@acme.com", "sales@acme.com"]);
+  assert.deepEqual(extractEmails(splitPage(html).markup).sort(), ["cf@acme.com", "hi@acme.com", "info@acme.com", "sales@acme.com"]);
 });
 
 test("ranks own-domain emails first and flags vendors", () => {
@@ -50,10 +51,55 @@ test("refuses internal addresses", async () => {
   }
 });
 
+test("the socket's own DNS lookup refuses internal addresses", async () => {
+  for (const all of [true, false]) {
+    const err = await new Promise<Error | null>((done) => publicLookup("localhost", { all }, (e) => done(e)));
+    assert.match(String(err), /private/);
+  }
+});
+
+test("never reports the tail of an address it can't read whole", () => {
+  assert.deepEqual(extractEmails("björn@acme.se o'brien@acme.com andré.svensson@acme.se 'ok@acme.com' mailto:hi@acme.com"), ["ok@acme.com", "hi@acme.com"]);
+});
+
+test("addresses only in code must match the company", () => {
+  const found = new Map([["dev.guy@gmail.com", "p"], ["me@acme.com", "p"]]);
+  assert.deepEqual(rankEmails(found, ["info@acme.com"], ["acme.com"], new Set(found.keys())).map((e) => e.email), ["me@acme.com", "info@acme.com"]);
+  assert.match(splitPage('<SCRIPT type="application/ld+json">{"email":"a@b.se"}</SCRIPT>').data, /a@b\.se/);
+});
+
+test("broken listed emails are skipped", () => {
+  assert.deepEqual(rankEmails(new Map(), ["", "www.acme.com", "a@b", "OK@acme.com"], ["acme.com"]).map((e) => e.email), ["ok@acme.com"]);
+});
+
+test("visible text keeps lines and entities, drops code", () => {
+  assert.equal(visibleText("<title>T</title><h1>Malm&ouml; VVS</h1><script>x<\/script></script><p>Anna  &amp; Bo</p><svg><text>no</text></svg>"), "Malmö VVS\nAnna & Bo");
+});
+
+test("robots.txt is checked on every redirect hop", async () => {
+  const seen: string[] = [];
+  await assert.rejects(safeFetch("http://1.1.1.1/x", { onHop: async (u) => { seen.push(u); throw new Error("stop"); } }), /stop/);
+  assert.deepEqual(seen, ["http://1.1.1.1/x"]);
+});
+
+test("hostile markup stays fast", () => {
+  const t = performance.now();
+  for (const s of ["<style ", "<!--", "<script", "<div>", "<", "a.", "a@", "©2000 ", "<a ", "<a href=", "<meta ", "&#0", " \r"]) {
+    const page = s.repeat(200_000);
+    extractEmails(splitPage(page).markup);
+    siteFacts(page, "https://a.com", "https://a.com");
+    contactLinks(page, "https://a.com", 4);
+    visibleText(page);
+  }
+  assert.ok(performance.now() - t < 5000);
+});
+
 test("csv: quoting, formula guard, never overwrites", async () => {
   assert.equal(cell('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`);
-  assert.equal(cell("+15121234567"), "+15121234567");
-  assert.equal(toCsv(["a", "b"], [{ a: "x,y" }]), 'a,b\r\n"x,y",\r\n');
+  assert.equal(cell("+15121234567"), `"+15121234567"`);
+  assert.equal(cell("Acme;=cmd()\t=x"), `"Acme,=cmd() =x"`);
+  assert.equal(cell(" \t=x"), `"'=x"`);
+  assert.equal(toCsv(["a", "b"], [{ a: "x,y" }]), '"a","b"\r\n"x,y",""\r\n');
   process.env.LEADCUT_DIR = await mkdtemp(join(tmpdir(), "leadcut-"));
   const one = await writeCsv("../../Umeå leads", "1");
   const two = await writeCsv("../../Umeå leads", "2");

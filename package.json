@@ -5,11 +5,19 @@
   "description": "Lead finder MCP server: finds local businesses in open map data, reads their websites, and returns emails and phones with a source for each.",
   "license": "MIT",
   "type": "module",
-  "bin": { "leadcut-mcp": "dist/cli.js" },
+  "bin": {
+    "leadcut-mcp": "dist/cli.js"
+  },
   "main": "dist/server.js",
   "types": "dist/server.d.ts",
-  "files": ["dist", "README.md", "LICENSE"],
-  "engines": { "node": ">=22.18" },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepare": "npm run build",
@@ -17,17 +25,36 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/cli.js"
   },
-  "keywords": ["mcp", "model-context-protocol", "claude", "leads", "lead-generation", "prospecting", "b2b", "sales"],
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "claude",
+    "leads",
+    "lead-generation",
+    "prospecting",
+    "b2b",
+    "sales"
+  ],
   "dependencies": {
     "@duckdb/node-api": "2.0.1-r.2",
     "@modelcontextprotocol/server": "^2.4.0",
-    "node-html-parser": "^9.0.7",
+    "undici": "^8.14.1",
     "zod": "^4.6.7"
   },
-  "devDependencies": { "@types/node": "^22.20.6", "typescript": "^5.9.3" },
-  "publishConfig": { "access": "public" },
+  "devDependencies": {
+    "@types/node": "^22.20.6",
+    "typescript": "^5.9.3"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "homepage": "https://cancelyoursaas.com/mcp/leadcut-mcp",
-  "repository": { "type": "git", "url": "git+https://github.com/CancelYourSaas/leadcut-mcp.git" },
-  "bugs": { "email": "support@cancelyoursaas.com" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CancelYourSaas/leadcut-mcp.git"
+  },
+  "bugs": {
+    "email": "support@cancelyoursaas.com"
+  },
   "author": "cancelyoursaas"
 }

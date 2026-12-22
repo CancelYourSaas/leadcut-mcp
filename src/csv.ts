@@ -2,11 +2,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** Quotes a cell. Text from websites could start a spreadsheet formula, so = + - @ get a leading apostrophe (phone numbers are left alone). */
+/** Quotes a cell. Text from websites could start a spreadsheet formula, so = + - @ get a leading apostrophe (phone numbers are left alone).
+ * Semicolons and tabs become commas and spaces: Excel in many countries splits on ; even inside a value, which could start a new formula cell. */
 export function cell(v: unknown): string {
-  let s = v == null ? "" : String(v);
-  if (/^[=+\-@\t\r]/.test(s) && !/^\+[\d\s().-]+$/.test(s)) s = `'${s}`;
-  return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  let s = v == null ? "" : String(v).replace(/\s*;/g, ",").replaceAll("\t", " ").trim();
+  if (/^[=+\-@]/.test(s) && !/^\+[\d\s().-]+$/.test(s)) s = `'${s}`;
+  return `"${s.replaceAll('"', '""')}"`;
 }
 
 export const toCsv = (columns: string[], rows: Array<Record<string, unknown>>) =>
