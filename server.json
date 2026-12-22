@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.CancelYourSaas/leadcut-mcp",
+  "title": "Leadcut",
+  "description": "Finds local businesses in open map data and reads their websites for emails and phones, with sources.",
+  "repository": {
+    "url": "https://github.com/CancelYourSaas/leadcut-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://cancelyoursaas.com/mcp/leadcut-mcp",
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@cancelyoursaas/leadcut-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

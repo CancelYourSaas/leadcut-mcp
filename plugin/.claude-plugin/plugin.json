@@ -1,0 +1,18 @@
+{
+  "name": "leadcut-mcp",
+  "version": "0.1.0",
+  "description": "Finds local businesses in open map data and reads their websites for emails and phones, with sources.",
+  "author": {
+    "name": "CancelYourSaaS",
+    "url": "https://cancelyoursaas.com"
+  },
+  "homepage": "https://cancelyoursaas.com/mcp/leadcut-mcp",
+  "repository": "https://github.com/CancelYourSaas/leadcut-mcp",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "leads",
+    "prospecting",
+    "sales"
+  ]
+}

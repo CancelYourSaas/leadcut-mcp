@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "leadcut": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@cancelyoursaas/leadcut-mcp@0.1.0"
+      ]
+    }
+  }
+}

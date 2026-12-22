@@ -1,0 +1,160 @@
+/** Reads a company's own site: contact emails with their source page, text for finding people, and site-quality facts. */
+import { resolveMx } from "node:dns/promises";
+import { parse } from "node-html-parser";
+import { ROBOTS_TOKEN, safeFetch, type Fetched } from "./fetch.ts";
+import { isAllowed, parseRobots, type Robots } from "./robots.ts";
+
+export type FoundEmail = {
+  email: string;
+  /** found_on_site: on the company's pages. listed: only in the map data. Never guessed. */
+  status: "found_on_site" | "listed";
+  source: string;
+  also_listed?: boolean;
+  /** true/false = the domain does or doesn't accept mail; null = the lookup failed. Says nothing about the mailbox itself. */
+  domain_accepts_mail: boolean | null;
+  warning?: string;
+};
+export type Research = {
+  website: string; reached: boolean; error?: string; final_url?: string; emails: FoundEmail[];
+  site?: { https: boolean; mobile_viewport: boolean; copyright_year: number | null; generator: string | null; title: string | null; redirected_to_other_domain: boolean };
+  pages: Array<{ url: string; text: string }>;
+};
+
+const FREEMAIL = /^(gmail|googlemail|yahoo|hotmail|outlook|live|icloud|me|aol|msn|proton|protonmail|gmx|comcast|att|sbcglobal|verizon)\.[a-z.]+$/;
+const JUNK = /\.(png|jpe?g|gif|svg|webp|avif|js|css|woff2?)$|@(sentry|.*\.sentry|.*wixpress|example|domain|email|yourdomain|mysite|company)\.|^(your|you|din|namn|name|user|username|email|example|john\.?doe|jane\.?doe)@|^[0-9a-f]{24,}@/;
+const EMAIL = /[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,4}\.[a-z]{2,24}/gi;
+
+export const bareHost = (u: string) => new URL(u).hostname.replace(/^www\./, "").toLowerCase();
+
+/** Cloudflare "email protection": first byte is the XOR key. */
+function decodeCf(hex: string): string {
+  const b = Buffer.from(hex, "hex");
+  return Buffer.from(b.subarray(1).map((x) => x ^ b[0])).toString("utf8");
+}
+
+export function extractEmails(html: string): string[] {
+  const out = new Set<string>();
+  const add = (s: string) => { const e = s.toLowerCase(); if (!JUNK.test(e)) out.add(e); };
+  for (const m of html.matchAll(/(?:data-cfemail="|email-protection#)([0-9a-f]{8,})/gi)) for (const e of decodeCf(m[1]).matchAll(EMAIL)) add(e[0]);
+  // Decode the usual hiding tricks; \u003e and %20 otherwise stick to the front of an address.
+  // Stylesheets and comments hold font and theme authors' addresses, not the company's.
+  const text = html.replace(/<style\b[\s\S]*?<\/style>|<!--[\s\S]*?-->/gi, " ").replace(/&#0*64;|&#x0*40;|&commat;|%40|\\u0040/gi, "@").replace(/&#0*46;|&#x0*2e;|&period;/gi, ".").replace(/\\u00[0-9a-f]{2}|%20/gi, " ");
+  for (const m of text.matchAll(EMAIL)) add(m[0]);
+  return [...out];
+}
+
+function visibleText(html: string): string {
+  const root = parse(html);
+  for (const n of root.querySelectorAll("script,style,noscript,svg,template")) n.remove();
+  return root.structuredText.replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+}
+
+const LINK = /contact|kontakt|about|om-oss|team|staff|people|meet|doctor|owner|founder|our-story|impressum|imprint|medarbetare/i;
+
+export function contactLinks(html: string, base: string, max: number): string[] {
+  const host = bareHost(base);
+  const out = new Map<string, number>();
+  for (const a of parse(html).querySelectorAll("a[href]")) {
+    let u: URL;
+    try { u = new URL(a.getAttribute("href")!, base); } catch { continue; }
+    u.hash = "";
+    if (!/^https?:$/.test(u.protocol) || bareHost(u.href) !== host || /\.(pdf|jpe?g|png|zip|docx?)$/i.test(u.pathname)) continue;
+    if (!LINK.test(u.pathname) && !LINK.test(a.text)) continue;
+    // Contact first, then short paths (/about before /about/blog/post).
+    out.set(u.href, (/contact|kontakt|impressum|imprint/i.test(u.pathname) ? 0 : 10) + u.pathname.split("/").filter(Boolean).length);
+  }
+  return [...out].filter(([u]) => u !== base).sort((a, b) => a[1] - b[1]).slice(0, max).map(([u]) => u);
+}
+
+export function siteFacts(html: string, url: string, askedFor: string): NonNullable<Research["site"]> {
+  const root = parse(html);
+  const years = [...html.matchAll(/(?:©|&copy;|&#169;|copyright)[^0-9<]{0,40}((?:19|20)\d\d)(?:\s*(?:-|–|&ndash;)\s*((?:19|20)\d\d))?/gi)].map((m) => Number(m[2] ?? m[1]));
+  return {
+    https: url.startsWith("https:"),
+    mobile_viewport: Boolean(root.querySelector('meta[name="viewport"]')),
+    copyright_year: years.length ? Math.max(...years) : null,
+    generator: root.querySelector('meta[name="generator"]')?.getAttribute("content")?.slice(0, 80) ?? null,
+    title: root.querySelector("title")?.text.trim().slice(0, 160) || null,
+    redirected_to_other_domain: bareHost(url) !== bareHost(askedFor),
+  };
+}
+
+function reason(e: Error): string {
+  const code = (e.cause as NodeJS.ErrnoException | undefined)?.code ?? (e as NodeJS.ErrnoException).code ?? "";
+  if (/ENOTFOUND|EAI_AGAIN/.test(code)) return "The website's domain does not resolve";
+  if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code)) return `The website has a broken security certificate (${code})`;
+  if (/SOCKET|ECONN|TIMEOUT/.test(code)) return `The website refused or dropped the connection (${code})`;
+  return e.message;
+}
+
+async function acceptsMail(domain: string): Promise<boolean | null> {
+  try {
+    return (await resolveMx(domain)).some((r) => r.exchange && r.exchange !== ".");
+  } catch (e) {
+    return ["ENOTFOUND", "ENODATA"].includes((e as NodeJS.ErrnoException).code ?? "") ? false : null;
+  }
+}
+
+export function rankEmails(found: Map<string, string>, listed: string[], hosts: string[]): Omit<FoundEmail, "domain_accepts_mail">[] {
+  const known = new Set(listed.map((e) => e.toLowerCase()));
+  const domain = (e: string) => e.split("@")[1];
+  // Own = the site's domain (before or after a redirect), a listed email's domain, or the same name under another ending (acme.se / acme.com).
+  const mine = [...hosts, ...[...known].map(domain).filter((d) => !FREEMAIL.test(d))];
+  const stem = (d: string) => { const p = d.split("."); return p.at(-2)!.length <= 3 && p.length > 2 ? p.at(-3)! : p.at(-2)!; };
+  const own = (e: string) => { const d = domain(e); return mine.some((h) => d === h || d.endsWith(`.${h}`) || h.endsWith(`.${d}`) || (h.includes(".") && stem(d) === stem(h))); };
+  const all: Array<Omit<FoundEmail, "domain_accepts_mail">> = [...found].map(([email, source]) => ({
+    email, status: "found_on_site", source,
+    ...(known.has(email) ? { also_listed: true } : {}),
+    ...(!own(email) && !FREEMAIL.test(domain(email)) ? { warning: "Different domain than the site: may belong to a web agency or vendor." } : {}),
+  }));
+  for (const email of known) if (!found.has(email)) all.push({ email, status: "listed", source: "Overture Maps" });
+  const score = (e: (typeof all)[number]) => (e.warning ? 0 : e.status === "listed" ? 1 : 2) + (e.also_listed ? 1 : 0) + (own(e.email) ? 0.5 : 0) - (/^(privacy|legal|abuse|webmaster|careers|jobs|noreply|no-reply|dmca)@/.test(e.email) ? 2 : 0);
+  return all.sort((a, b) => score(b) - score(a)).slice(0, 6);
+}
+
+export async function researchSite(website: string | null, listed: string[] = [], textBudget = 2400): Promise<Research> {
+  const found = new Map<string, string>();
+  const out: Research = { website: website ?? "", reached: false, emails: [], pages: [] };
+  const hosts: string[] = [];
+  try {
+    if (!website) throw new Error("No website listed");
+    const start = /^https?:\/\//i.test(website) ? website : `https://${website}`;
+    hosts.push(bareHost(start));
+    const robotsByOrigin = new Map<string, Promise<Robots>>();
+    const get = async (url: string): Promise<Fetched> => {
+      const u = new URL(url);
+      let rules = robotsByOrigin.get(u.origin);
+      if (!rules) {
+        rules = safeFetch(`${u.origin}/robots.txt`, { timeoutMs: 6000 }).then((r) => parseRobots(r.status === 200 && !/html/i.test(r.contentType) ? r.body : ""), () => parseRobots(""));
+        robotsByOrigin.set(u.origin, rules);
+      }
+      if (!isAllowed(await rules, ROBOTS_TOKEN, u.pathname + u.search)) throw new Error("robots.txt does not allow reading this page");
+      const r = await safeFetch(url, { timeoutMs: 12_000 });
+      if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+      if (!/html/i.test(r.contentType)) throw new Error("Not a web page");
+      return r;
+    };
+    const home = await get(start);
+    out.reached = true;
+    out.final_url = home.finalUrl;
+    hosts.push(bareHost(home.finalUrl));
+    out.site = siteFacts(home.body, home.finalUrl, start);
+    const rest = await Promise.allSettled(contactLinks(home.body, home.finalUrl, 4).map(get));
+    for (const p of [home, ...rest.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []))]) {
+      for (const e of extractEmails(p.body)) if (!found.has(e)) found.set(e, p.finalUrl);
+    }
+    // People are named on about/team pages, so those get most of the text budget; the contact page is mostly the address again.
+    const subpages = rest.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])).sort((a, b) => Number(/contact|kontakt/i.test(a.finalUrl)) - Number(/contact|kontakt/i.test(b.finalUrl)));
+    let left = textBudget;
+    for (const p of [home, ...subpages]) {
+      const text = visibleText(p.body).slice(0, Math.min(left, p === home ? 700 : 1000));
+      if (text) out.pages.push({ url: p.finalUrl, text });
+      left -= text.length;
+      if (left <= 0) break;
+    }
+  } catch (e) {
+    out.error = e instanceof Error ? (e.name === "TimeoutError" ? "Timed out" : reason(e)) : String(e);
+  }
+  out.emails = await Promise.all(rankEmails(found, listed, hosts).map(async (e) => ({ ...e, domain_accepts_mail: await acceptsMail(e.email.split("@")[1]) })));
+  return out;
+}

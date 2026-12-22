@@ -1,0 +1,14 @@
+{
+  "name": "leadcut-mcp",
+  "version": "0.1.0",
+  "description": "Finds local businesses in open map data and reads their websites for emails and phones, with sources.",
+  "mcpServers": {
+    "leadcut-mcp": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@cancelyoursaas/leadcut-mcp"
+      ]
+    }
+  }
+}
