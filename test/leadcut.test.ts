@@ -60,7 +60,7 @@ test("the socket's own DNS lookup refuses internal addresses", async () => {
 
 test("never reports the tail of an address it can't read whole", () => {
   assert.deepEqual(extractEmails("björn@acme.se o'brien@acme.com andré.svensson@acme.se 'ok@acme.com' mailto:hi@acme.com"), ["ok@acme.com", "hi@acme.com"]);
-  for (const s of ["bj&ouml;rn@acme.se", "o&#39;brien@acme.com", "bjo\u0308rn@acme.se", "&zcaron;an@acme.com"]) assert.deepEqual(extractEmails(s), [], s);
+  for (const s of ["bj&ouml;rn@acme.se", "o&#39;brien@acme.com", "bjo\u0308rn@acme.se", "&zcaron;an@acme.com", "\\u00e9quipe@acme.fr", "vous@exemple.fr"]) assert.deepEqual(extractEmails(s), [], s);
   assert.deepEqual(extractEmails("&lt;info&#64;acme&period;com&gt;"), ["info@acme.com"]);
 });
 

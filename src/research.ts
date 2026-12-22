@@ -20,7 +20,7 @@ export type Research = {
 };
 
 const FREEMAIL = /^(gmail|googlemail|yahoo|hotmail|outlook|live|icloud|me|aol|msn|proton|protonmail|gmx|comcast|att|sbcglobal|verizon)\.[a-z.]+$/;
-const JUNK = /\.(png|jpe?g|gif|svg|webp|avif|js|css|woff2?)$|@(sentry|.*\.sentry|.*wixpress|example|domain|email|yourdomain|mysite|company)\.|^(your|you|din|namn|name|user|username|email|example|john\.?doe|jane\.?doe)@|^[0-9a-f]{24,}@/;
+const JUNK = /\.(png|jpe?g|gif|svg|webp|avif|js|css|woff2?)$|@(sentry|.*\.sentry|.*wixpress|example|exemple|exempel|beispiel|domain|email|yourdomain|mysite|company)\.|^(your|you|vous|votre|din|namn|name|user|username|email|example|john\.?doe|jane\.?doe)@|^[0-9a-f]{24,}@/;
 // The lookbehind rejects the tail of an address we can't read whole: björn@ must not become rn@, nor o'brien@ brien@.
 const EMAIL = /(?<![\p{L}\p{N}\p{M}._%+-]|\p{L}['’]|&[a-z]{2,8};)[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,4}\.[a-z]{2,24}/giu;
 
@@ -105,7 +105,7 @@ export function extractEmails(html: string): string[] {
   const add = (s: string) => { const e = s.toLowerCase(); if (!JUNK.test(e)) out.add(e); };
   for (const m of html.matchAll(/(?:data-cfemail="|email-protection#)([0-9a-f]{8,400})/gi)) for (const e of decodeCf(m[1]).matchAll(EMAIL)) add(e[0]);
   // Decode the usual hiding tricks; \u003e and %20 otherwise stick to the front of an address.
-  const text = decode(html.replace(/%40|\\u0040/gi, "@").replace(/\\u00[0-9a-f]{2}|%20/gi, " ")).normalize("NFC");
+  const text = decode(html.replace(/%40|\\u0040/gi, "@").replace(/\\u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/%20/g, " ")).normalize("NFC");
   for (const m of text.matchAll(EMAIL)) add(m[0]);
   return [...out];
 }

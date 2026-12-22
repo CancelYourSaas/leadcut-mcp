@@ -32,7 +32,7 @@ Needs Node.js 22.19 or newer.
 
 ## What to expect
 
-- We tried it on 45 companies in December 2026: dentists in Austin, plumbers in Malmö and accountants in Leeds. It found an email for 33 of them.
+- We tried it on 60 companies in December 2026: dentists in Austin, plumbers in Malmö and Lyon, and accountants in Leeds. It found an email for 39 of them.
 - Most of those are shared inboxes such as `info@`, not the owner's own address.
 - Emails are never guessed. Each is marked `found_on_site`, or `listed` when it only appears in the map data and may be old.
 - It checks that an email's domain accepts mail. It can't tell whether that exact mailbox exists.
