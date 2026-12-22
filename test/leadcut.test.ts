@@ -60,6 +60,8 @@ test("the socket's own DNS lookup refuses internal addresses", async () => {
 
 test("never reports the tail of an address it can't read whole", () => {
   assert.deepEqual(extractEmails("björn@acme.se o'brien@acme.com andré.svensson@acme.se 'ok@acme.com' mailto:hi@acme.com"), ["ok@acme.com", "hi@acme.com"]);
+  for (const s of ["bj&ouml;rn@acme.se", "o&#39;brien@acme.com", "bjo\u0308rn@acme.se", "&zcaron;an@acme.com"]) assert.deepEqual(extractEmails(s), [], s);
+  assert.deepEqual(extractEmails("&lt;info&#64;acme&period;com&gt;"), ["info@acme.com"]);
 });
 
 test("addresses only in code must match the company", () => {
@@ -76,6 +78,16 @@ test("visible text keeps lines and entities, drops code", () => {
   assert.equal(visibleText("<title>T</title><h1>Malm&ouml; VVS</h1><script>x<\/script></script><p>Anna  &amp; Bo</p><svg><text>no</text></svg>"), "Malmö VVS\nAnna & Bo");
 });
 
+test("comments, inline svg and > in attributes don't hide content", () => {
+  const old = `<!-- <script src="old.js"> --><a href="/contact">Contact</a><p>Anna info@acme.com</p>`;
+  assert.equal(visibleText(old), "Contact\nAnna info@acme.com");
+  assert.deepEqual(contactLinks(old, "https://acme.com/", 4), ["https://acme.com/contact"]);
+  assert.equal(visibleText(`<p>a</p><svg class="i"/><p>Owner: Anna</p>`), "a\nOwner: Anna");
+  assert.equal(visibleText(`<svg><p>Owner: Anna</p>`), "Owner: Anna");
+  assert.equal(visibleText(`<p class="x"">it's</p> <b>1 < 2</b>`), "it's\n1 < 2");
+  assert.deepEqual(contactLinks(`<a href="/page-7"><span>Contact us</span></a><a class="[&>svg]:w-4" href="/about">x</a>`, "https://acme.com/", 4), ["https://acme.com/page-7", "https://acme.com/about"]);
+});
+
 test("robots.txt is checked on every redirect hop", async () => {
   const seen: string[] = [];
   await assert.rejects(safeFetch("http://1.1.1.1/x", { onHop: async (u) => { seen.push(u); throw new Error("stop"); } }), /stop/);
@@ -84,7 +96,7 @@ test("robots.txt is checked on every redirect hop", async () => {
 
 test("hostile markup stays fast", () => {
   const t = performance.now();
-  for (const s of ["<style ", "<!--", "<script", "<div>", "<", "a.", "a@", "©2000 ", "<a ", "<a href=", "<meta ", "&#0", " \r"]) {
+  for (const s of ["<style ", "<!--", "<script", "<div>", "<", "a.", "a@", "©2000 ", "<a ", "<a href=", "<meta ", "&#0", " \r", "<svg ", "<svg>", "<template/", "<a =\"", "<a x=\"1\" ", "<a href='", "x=\"1\" ", "=", "<p ='\""]) {
     const page = s.repeat(200_000);
     extractEmails(splitPage(page).markup);
     siteFacts(page, "https://a.com", "https://a.com");
@@ -98,6 +110,7 @@ test("csv: quoting, formula guard, never overwrites", async () => {
   assert.equal(cell('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`);
   assert.equal(cell("+15121234567"), `"+15121234567"`);
   assert.equal(cell("Acme;=cmd()\t=x"), `"Acme,=cmd() =x"`);
+  assert.equal(cell("hi\n=x"), `"hi =x"`);
   assert.equal(cell(" \t=x"), `"'=x"`);
   assert.equal(toCsv(["a", "b"], [{ a: "x,y" }]), '"a","b"\r\n"x,y",""\r\n');
   process.env.LEADCUT_DIR = await mkdtemp(join(tmpdir(), "leadcut-"));

@@ -20,7 +20,7 @@ Any MCP client (JSON config):
 { "mcpServers": { "leadcut": { "command": "npx", "args": ["-y", "@cancelyoursaas/leadcut-mcp"] } } }
 ```
 
-Needs Node.js 22.18 or newer.
+Needs Node.js 22.19 or newer.
 
 ## Tools
 

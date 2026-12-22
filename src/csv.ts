@@ -3,9 +3,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 /** Quotes a cell. Text from websites could start a spreadsheet formula, so = + - @ get a leading apostrophe (phone numbers are left alone).
- * Semicolons and tabs become commas and spaces: Excel in many countries splits on ; even inside a value, which could start a new formula cell. */
+ * Semicolons become commas, tabs and line breaks become spaces: Excel in many countries splits on ; even inside a value, which could start a new formula cell. */
 export function cell(v: unknown): string {
-  let s = v == null ? "" : String(v).replace(/\s*;/g, ",").replaceAll("\t", " ").trim();
+  let s = v == null ? "" : String(v).replace(/\s*;/g, ",").replace(/[\t\r\n]+/g, " ").trim();
   if (/^[=+\-@]/.test(s) && !/^\+[\d\s().-]+$/.test(s)) s = `'${s}`;
   return `"${s.replaceAll('"', '""')}"`;
 }

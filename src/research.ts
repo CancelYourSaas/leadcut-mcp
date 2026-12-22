@@ -22,7 +22,7 @@ export type Research = {
 const FREEMAIL = /^(gmail|googlemail|yahoo|hotmail|outlook|live|icloud|me|aol|msn|proton|protonmail|gmx|comcast|att|sbcglobal|verizon)\.[a-z.]+$/;
 const JUNK = /\.(png|jpe?g|gif|svg|webp|avif|js|css|woff2?)$|@(sentry|.*\.sentry|.*wixpress|example|domain|email|yourdomain|mysite|company)\.|^(your|you|din|namn|name|user|username|email|example|john\.?doe|jane\.?doe)@|^[0-9a-f]{24,}@/;
 // The lookbehind rejects the tail of an address we can't read whole: björn@ must not become rn@, nor o'brien@ brien@.
-const EMAIL = /(?<![\p{L}\p{N}._%+-]|\p{L}['’])[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,4}\.[a-z]{2,24}/giu;
+const EMAIL = /(?<![\p{L}\p{N}\p{M}._%+-]|\p{L}['’]|&[a-z]{2,8};)[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,4}\.[a-z]{2,24}/giu;
 
 export const bareHost = (u: string) => new URL(u).hostname.replace(/^www\./, "").toLowerCase();
 
@@ -32,34 +32,42 @@ function decodeCf(hex: string): string {
   return Buffer.from(b.subarray(1).map((x) => x ^ b[0])).toString("utf8");
 }
 
-/**
- * Takes out every open..close block. Linear, unlike a lazy regex or a DOM parser, which both go quadratic on hostile markup.
- * An unclosed block runs to the end, as in a browser.
- */
-function cut(html: string, open: string, close: string): { rest: string; blocks: string[] } {
-  const low = html.replace(/[A-Z]+/g, (s) => s.toLowerCase()); // ASCII only, so offsets stay the same
-  const blocks: string[] = [];
-  let rest = "", at = 0;
-  for (;;) {
-    const from = low.indexOf(open, at);
-    if (from < 0) return { rest: rest + html.slice(at), blocks };
-    rest += html.slice(at, from) + " ";
-    const to = low.indexOf(close, from + open.length);
-    blocks.push(html.slice(from, to < 0 ? undefined : to));
-    if (to < 0) return { rest, blocks };
-    at = to + close.length;
-  }
-}
+/** Inside of a tag. A > in a quoted value doesn't end it (class="[&>svg]:w-4"). The options never overlap, so it can't backtrack badly. */
+const ATTRS = `(?:[^<>=]|=\\s{0,5}"[^"]*"|=\\s{0,5}'[^']*'|=(?!\\s{0,5}["']))*`;
 
-/** Markup without styles and comments (they hold font and theme authors' addresses); scripts split into structured data and code. */
+/**
+ * One pass over the page: drops comments, styles, svg and template (they hold font and theme authors' addresses, or nothing
+ * readable) and splits scripts into structured data and code. Whichever opens first wins, so a script inside a comment is just
+ * a comment. Linear on purpose: lazy regexes and DOM parsers go quadratic on hostile markup.
+ */
 export function splitPage(html: string): { markup: string; data: string; code: string } {
-  const { rest, blocks } = cut(html, "<script", "</script>");
-  const isData = (b: string) => /^[^>]{0,300}ld\+json/i.test(b);
-  return {
-    markup: cut(cut(rest, "<!--", "-->").rest, "<style", "</style>").rest,
-    data: blocks.filter(isData).join("\n"),
-    code: blocks.filter((b) => !isData(b)).join("\n"),
-  };
+  const low = html.replace(/[A-Z]+/g, (s) => s.toLowerCase()); // ASCII only, so offsets stay the same
+  const open = /<!--|<(script|style|svg|template)(?=[\s>/])/g;
+  const rest = new RegExp(`${ATTRS}>`, "y");
+  const neverCloses = new Set<string>();
+  const out = { markup: "", data: "", code: "" };
+  let at = 0;
+  for (let m = open.exec(low); m; m = open.exec(low)) {
+    const tag = m[1];
+    const optional = tag === "svg" || tag === "template";
+    if (optional) {
+      if (neverCloses.has(tag)) continue;
+      rest.lastIndex = open.lastIndex;
+      if (rest.exec(low)?.[0].endsWith("/>")) continue; // <svg/> has no content
+    }
+    const close = tag ? `</${tag}` : "-->";
+    const to = low.indexOf(close, open.lastIndex);
+    if (to < 0 && optional) { neverCloses.add(tag); continue; } // keep the text rather than lose the page
+    out.markup += html.slice(at, m.index) + " ";
+    const body = html.slice(m.index, to < 0 ? undefined : to);
+    if (tag === "script") out[/^[^>]{0,300}(?:ld\+json|application\/json)/i.test(body) ? "data" : "code"] += body + "\n";
+    if (to < 0) return out; // unclosed script, style or comment runs to the end, as in a browser
+    const end = tag ? low.indexOf(">", to) : to + 2;
+    if (end < 0) return out;
+    at = open.lastIndex = end + 1;
+  }
+  out.markup += html.slice(at);
+  return out;
 }
 
 export function extractEmails(html: string): string[] {
@@ -67,26 +75,25 @@ export function extractEmails(html: string): string[] {
   const add = (s: string) => { const e = s.toLowerCase(); if (!JUNK.test(e)) out.add(e); };
   for (const m of html.matchAll(/(?:data-cfemail="|email-protection#)([0-9a-f]{8,400})/gi)) for (const e of decodeCf(m[1]).matchAll(EMAIL)) add(e[0]);
   // Decode the usual hiding tricks; \u003e and %20 otherwise stick to the front of an address.
-  const text = html.replace(/&#0{0,4}64;|&#x0{0,4}40;|&commat;|%40|\\u0040/gi, "@").replace(/&#0{0,4}46;|&#x0{0,4}2e;|&period;/gi, ".").replace(/\\u00[0-9a-f]{2}|%20/gi, " ");
+  const text = decode(html.replace(/%40|\\u0040/gi, "@").replace(/\\u00[0-9a-f]{2}|%20/gi, " ")).normalize("NFC");
   for (const m of text.matchAll(EMAIL)) add(m[0]);
   return [...out];
 }
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", rsquo: "’", lsquo: "‘", copy: "©", aring: "å", auml: "ä", ouml: "ö", Aring: "Å", Auml: "Ä", Ouml: "Ö", eacute: "é", uuml: "ü" };
+const ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", rsquo: "’", lsquo: "‘", ldquo: "“", rdquo: "”", raquo: "»", laquo: "«", bull: "•", copy: "©",
+  commat: "@", period: ".", aring: "å", auml: "ä", ouml: "ö", Aring: "Å", Auml: "Ä", Ouml: "Ö", eacute: "é", egrave: "è", uuml: "ü", Uuml: "Ü", oslash: "ø", aelig: "æ", szlig: "ß", ccedil: "ç", ntilde: "ñ",
+};
 const decode = (s: string) => s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (all, dec, hex, name) => {
   if (name) return ENTITIES[name] ?? all;
   const n = dec ? Number(dec) : parseInt(hex, 16);
   return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : " ";
 });
-const TAG = /<[^<>]*>/g;
-const toText = (markup: string) => decode(markup.replace(/<\/?(?:p|div|br|li|ul|ol|h[1-6]|tr|td|section|article|header|footer|nav|main)\b[^<>]*>/gi, "\n").replace(TAG, " ")).replace(/\s+/g, (s) => (s.includes("\n") ? "\n" : " ")).trim();
+const TAG = new RegExp(`<(?=[a-z/!])${ATTRS}>`, "gi");
+const BLOCK_TAG = new RegExp(`</?(?:p|div|br|li|ul|ol|h[1-6]|tr|td|section|article|header|footer|nav|main)(?=[\\s>/])${ATTRS}>`, "gi");
+const toText = (markup: string) => decode(markup.replace(BLOCK_TAG, "\n").replace(TAG, " ")).replace(/\s+/g, (s) => (s.includes("\n") ? "\n" : " ")).trim();
 
-export function visibleText(html: string): string {
-  let m = splitPage(html).markup;
-  for (const t of ["svg", "noscript", "template"]) m = cut(m, `<${t}`, `</${t}>`).rest;
-  m = m.replace(/<title\b[^<>]*>[^<]*/i, " ");
-  return toText(m);
-}
+export const visibleText = (html: string) => toText(splitPage(html).markup.replace(/<title\b[^<>]*>[^<]*/i, " "));
 
 const LINK = /contact|kontakt|about|om-oss|team|staff|people|meet|doctor|owner|founder|our-story|impressum|imprint|medarbetare/i;
 
@@ -94,13 +101,13 @@ export function contactLinks(html: string, base: string, max: number): string[] 
   const host = bareHost(base);
   const out = new Map<string, number>();
   const { markup } = splitPage(html);
-  for (const a of markup.matchAll(/<a\s([^<>]*)>([^<]{0,200})/gi)) {
+  for (const a of markup.matchAll(new RegExp(`<a\\s(${ATTRS})>`, "gi"))) {
     const href = /(?:^|\s)href\s{0,5}=\s{0,5}(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(a[1]);
     let u: URL;
     try { u = new URL(decode(href![1] ?? href![2] ?? href![3]), base); } catch { continue; }
     u.hash = "";
     if (!/^https?:$/.test(u.protocol) || bareHost(u.href) !== host || /\.(pdf|jpe?g|png|zip|docx?)$/i.test(u.pathname)) continue;
-    if (!LINK.test(u.pathname) && !LINK.test(a[2])) continue;
+    if (!LINK.test(u.pathname) && !LINK.test(toText(markup.slice(a.index + a[0].length, a.index + a[0].length + 600).split(/<\/a/i)[0]))) continue;
     // Contact first, then short paths (/about before /about/blog/post).
     out.set(u.href, (/contact|kontakt|impressum|imprint/i.test(u.pathname) ? 0 : 10) + u.pathname.split("/").filter(Boolean).length);
   }
