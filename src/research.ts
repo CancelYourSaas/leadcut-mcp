@@ -32,8 +32,36 @@ function decodeCf(hex: string): string {
   return Buffer.from(b.subarray(1).map((x) => x ^ b[0])).toString("utf8");
 }
 
-/** Inside of a tag. A > in a quoted value doesn't end it (class="[&>svg]:w-4"). The options never overlap, so it can't backtrack badly. */
-const ATTRS = `(?:[^<>=]|=\\s{0,5}"[^"]*"|=\\s{0,5}'[^']*'|=(?!\\s{0,5}["']))*`;
+/**
+ * Index of the > that ends the tag whose inside starts at `i`. A > in a quoted value doesn't count (class="[&>svg]:w-4").
+ * Stops at a stray < (returns its index, so callers check the character); returns -1 if the page ends first.
+ */
+function tagEnd(s: string, i: number): number {
+  for (; i < s.length; i++) {
+    const c = s[i];
+    if (c === ">" || c === "<") return i;
+    if (c !== "=") continue;
+    let q = i + 1;
+    while (q < s.length && /\s/.test(s[q])) q++;
+    if (s[q] === '"' || s[q] === "'") {
+      q = s.indexOf(s[q], q + 1);
+      if (q < 0) return -1;
+      i = q;
+    } else i = q - 1;
+  }
+  return -1;
+}
+
+/** Every tag in order. Each character is read once: after a broken tag it resumes where that scan stopped, and an unfinished one ends it. */
+function* tags(s: string): Generator<{ start: number; end: number; name: string; attrs: string }> {
+  const open = /<(\/?[a-z][a-z0-9:-]{0,40}|!)/gi;
+  for (let m = open.exec(s); m; m = open.exec(s)) {
+    const end = tagEnd(s, open.lastIndex);
+    if (end < 0) return;
+    if (s[end] === ">") yield { start: m.index, end: end + 1, name: m[1].toLowerCase(), attrs: s.slice(open.lastIndex, end) };
+    open.lastIndex = s[end] === ">" ? end + 1 : end;
+  }
+}
 
 /**
  * One pass over the page: drops comments, styles, svg and template (they hold font and theme authors' addresses, or nothing
@@ -43,7 +71,6 @@ const ATTRS = `(?:[^<>=]|=\\s{0,5}"[^"]*"|=\\s{0,5}'[^']*'|=(?!\\s{0,5}["']))*`;
 export function splitPage(html: string): { markup: string; data: string; code: string } {
   const low = html.replace(/[A-Z]+/g, (s) => s.toLowerCase()); // ASCII only, so offsets stay the same
   const open = /<!--|<(script|style|svg|template)(?=[\s>/])/g;
-  const rest = new RegExp(`${ATTRS}>`, "y");
   const neverCloses = new Set<string>();
   const out = { markup: "", data: "", code: "" };
   let at = 0;
@@ -52,8 +79,9 @@ export function splitPage(html: string): { markup: string; data: string; code: s
     const optional = tag === "svg" || tag === "template";
     if (optional) {
       if (neverCloses.has(tag)) continue;
-      rest.lastIndex = open.lastIndex;
-      if (rest.exec(low)?.[0].endsWith("/>")) continue; // <svg/> has no content
+      const end = tagEnd(low, open.lastIndex);
+      if (end < 0) { neverCloses.add(tag); continue; }
+      if (low[end] === ">" && low[end - 1] === "/") { open.lastIndex = end + 1; continue; } // <svg/> has no content
     }
     const close = tag ? `</${tag}` : "-->";
     const to = low.indexOf(close, open.lastIndex);
@@ -89,9 +117,15 @@ const decode = (s: string) => s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]
   const n = dec ? Number(dec) : parseInt(hex, 16);
   return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : " ";
 });
-const TAG = new RegExp(`<(?=[a-z/!])${ATTRS}>`, "gi");
-const BLOCK_TAG = new RegExp(`</?(?:p|div|br|li|ul|ol|h[1-6]|tr|td|section|article|header|footer|nav|main)(?=[\\s>/])${ATTRS}>`, "gi");
-const toText = (markup: string) => decode(markup.replace(BLOCK_TAG, "\n").replace(TAG, " ")).replace(/\s+/g, (s) => (s.includes("\n") ? "\n" : " ")).trim();
+const BLOCK = /^\/?(p|div|br|li|ul|ol|h[1-6]|tr|td|section|article|header|footer|nav|main)$/;
+function toText(markup: string): string {
+  let out = "", at = 0;
+  for (const t of tags(markup)) {
+    out += markup.slice(at, t.start) + (BLOCK.test(t.name) ? "\n" : " ");
+    at = t.end;
+  }
+  return decode(out + markup.slice(at)).replace(/\s+/g, (s) => (s.includes("\n") ? "\n" : " ")).trim();
+}
 
 export const visibleText = (html: string) => toText(splitPage(html).markup.replace(/<title\b[^<>]*>[^<]*/i, " "));
 
@@ -101,13 +135,16 @@ export function contactLinks(html: string, base: string, max: number): string[] 
   const host = bareHost(base);
   const out = new Map<string, number>();
   const { markup } = splitPage(html);
-  for (const a of markup.matchAll(new RegExp(`<a\\s(${ATTRS})>`, "gi"))) {
-    const href = /(?:^|\s)href\s{0,5}=\s{0,5}(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(a[1]);
+  let seen = 0;
+  for (const a of tags(markup)) {
+    if (a.name !== "a") continue;
+    if (++seen > 2000) break;
+    const href = /(?:^|\s)href\s{0,5}=\s{0,5}(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(a.attrs);
     let u: URL;
     try { u = new URL(decode(href![1] ?? href![2] ?? href![3]), base); } catch { continue; }
     u.hash = "";
     if (!/^https?:$/.test(u.protocol) || bareHost(u.href) !== host || /\.(pdf|jpe?g|png|zip|docx?)$/i.test(u.pathname)) continue;
-    if (!LINK.test(u.pathname) && !LINK.test(toText(markup.slice(a.index + a[0].length, a.index + a[0].length + 600).split(/<\/a/i)[0]))) continue;
+    if (!LINK.test(u.pathname) && !LINK.test(toText(markup.slice(a.end, a.end + 600).split(/<\/a/i)[0]))) continue;
     // Contact first, then short paths (/about before /about/blog/post).
     out.set(u.href, (/contact|kontakt|impressum|imprint/i.test(u.pathname) ? 0 : 10) + u.pathname.split("/").filter(Boolean).length);
   }
@@ -117,7 +154,8 @@ export function contactLinks(html: string, base: string, max: number): string[] 
 export function siteFacts(html: string, url: string, askedFor: string): NonNullable<Research["site"]> {
   const { markup } = splitPage(html);
   const years = [...markup.matchAll(/(?:©|&copy;|&#169;|copyright)[^0-9<]{0,40}((?:19|20)\d\d)(?:\s{0,3}(?:-|–|&ndash;)\s{0,3}((?:19|20)\d\d))?/gi)].map((m) => Number(m[2] ?? m[1]));
-  const meta = (name: string) => [...markup.matchAll(/<meta\s([^<>]*)>/gi)].map((m) => m[1]).find((a) => new RegExp(`name\\s?=\\s?["']?${name}\\b`, "i").test(a));
+  const metas = [...tags(markup)].filter((t) => t.name === "meta").map((t) => t.attrs);
+  const meta = (name: string) => metas.find((a) => new RegExp(`name\\s?=\\s?["']?${name}\\b`, "i").test(a));
   return {
     https: url.startsWith("https:"),
     mobile_viewport: Boolean(meta("viewport")),

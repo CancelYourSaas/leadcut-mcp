@@ -96,8 +96,8 @@ test("robots.txt is checked on every redirect hop", async () => {
 
 test("hostile markup stays fast", () => {
   const t = performance.now();
-  for (const s of ["<style ", "<!--", "<script", "<div>", "<", "a.", "a@", "©2000 ", "<a ", "<a href=", "<meta ", "&#0", " \r", "<svg ", "<svg>", "<template/", "<a =\"", "<a x=\"1\" ", "<a href='", "x=\"1\" ", "=", "<p ='\""]) {
-    const page = s.repeat(200_000);
+  for (const s of ["<style ", "<!--", "<script", "<div>", "<", "a.", "a@", "©2000 ", "<a ", "<a href=", "<meta ", "&#0", " \r", "<svg ", "<svg>", "<template/", "<a =\"", "<a x=\"1\" ", "<a href='", "x=\"1\" ", "=", "<p ='\"", "<a '='", "<p '='", "<a \"=\"", "<svg '='", "<a href=/ >"]) {
+    const page = s.repeat(200_000) + "/>";
     extractEmails(splitPage(page).markup);
     siteFacts(page, "https://a.com", "https://a.com");
     contactLinks(page, "https://a.com", 4);
