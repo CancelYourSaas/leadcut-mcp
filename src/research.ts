@@ -77,14 +77,16 @@ export function splitPage(html: string): { markup: string; data: string; code: s
   for (let m = open.exec(low); m; m = open.exec(low)) {
     const tag = m[1];
     const optional = tag === "svg" || tag === "template";
+    let from = open.lastIndex;
     if (optional) {
       if (neverCloses.has(tag)) continue;
       const end = tagEnd(low, open.lastIndex);
       if (end < 0) { neverCloses.add(tag); continue; }
       if (low[end] === ">" && low[end - 1] === "/") { open.lastIndex = end + 1; continue; } // <svg/> has no content
+      from = end; // never reread the tag, and ignore a </svg inside its quotes
     }
     const close = tag ? `</${tag}` : "-->";
-    const to = low.indexOf(close, open.lastIndex);
+    const to = low.indexOf(close, from);
     if (to < 0 && optional) { neverCloses.add(tag); continue; } // keep the text rather than lose the page
     out.markup += html.slice(at, m.index) + " ";
     const body = html.slice(m.index, to < 0 ? undefined : to);
