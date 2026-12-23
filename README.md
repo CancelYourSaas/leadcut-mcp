@@ -1,4 +1,6 @@
 # leadcut-mcp
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-cancelyoursaas-leadcut-mcp-ca9f63a6/badge.svg)](https://www.tensorblock.co/mcp/servers/github-cancelyoursaas-leadcut-mcp-ca9f63a6)
+
 
 An MCP server that lets your AI find local and small businesses to contact, with a source for every email.
 
